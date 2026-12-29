@@ -101,6 +101,9 @@ function sourceTime(text: string): string | null {
 function amountEvidence(text: string, direct: boolean): Set<string> {
   // Remove durations, dates and clocks before looking for money, even beside a ₹ sign.
   const withoutTimes = text
+    // Romanised Hindi "do"/"teen" also occur in English. Keep them only in money phrases.
+    .replace(/\b(?:do|teen|bees|das|saath)\b(?!\s+(?:sau|ha[sz]a+r|lakh|crore|rupees?|rupaye|rupe|thousand|hundred)\b)/giu, ' ')
+    .replace(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:times?|calls?|transfers?|payments?|accounts?|transactions?|messages?|attempts?|days?|minutes?|hours?|weeks?|months?|years?)\b/gi, ' ')
     .replace(/\b\d{1,2}[:/-]\d{1,2}(?:[:/-]\d{2,4})?\b(?:\s*[ap]\.?m\b)?/gi, ' ')
     .replace(/\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/gi, ' ')
     .replace(/\b\d{1,2} o'clock\b/gi, ' ')
@@ -108,8 +111,12 @@ function amountEvidence(text: string, direct: boolean): Set<string> {
   if (direct && /^\d[\d,]*(?:\.\d{1,2})?\.?$/.test(text) && text.replace(/\D/g,'').length < 10) {
     return extractEvidenceBackedAmounts(['₹' + text]);
   }
-  if (/\b(?:amount unknown|don['’]t know how much|not sure how much)\b|எவ்வளவு\s*(?:என்று\s*)?தெரிய/iu.test(text)) return new Set();
+  if (/\b(?:amount (?:is )?unknown|(?:do not know|don['’]t know|not sure(?: of)?|cannot remember|can['’]t remember) (?:how much|(?:the )?(?:exact )?amount))\b|எவ்வளவு\s*(?:என்று\s*)?தெரிய/iu.test(text)) return new Set();
   if (/\d\s*(?:லட்ச|லட்சம்|கோடி|లక్ష|కోటి|लाखों)/u.test(withoutTimes)) return new Set();
+  // A count near "money"/"fraud" is insufficient evidence of a loss.
+  const hasCurrency = /₹|\b(?:rs|inr|rupees?|rupaye|bucks?)\b|रुपये|रुपए|रुपया|रु\.|રૂપિયા|ਰੁਪਏ|টাকা|ଟଙ୍କା|روپے|രൂപ|ರೂಪಾಯಿ/iu.test(withoutTimes);
+  const directLoss = /\b(?:lost|debited|deducted|transferred|sent|paid|amount(?: lost)?)\s*(?:(?:was|is|of|about|around)\s+)?[:=-]?\s*(?:\d|[a-z-]+ (?:hundred|thousand|lakh|crore)\b)/i.test(withoutTimes);
+  if (!hasCurrency && !directLoss && !direct) return new Set();
   const amounts = extractEvidenceBackedAmounts([withoutTimes]);
   // Some languages use a currency suffix not recognised by the shared parser.
   for (const m of withoutTimes.matchAll(/(?<![\d.,])(\d[\d,]*(?:\.\d{1,2})?)\s*(?:રૂપીયા|રૂપિયા|ਰੁਪਏ|টাকা|ଟଙ୍କା|روپے|രൂപ|ರೂಪಾಯಿ|रुपये|rupees?)(?![\p{L}\p{M}])/giu)) {
@@ -1130,7 +1137,8 @@ export function registerUnifiedRoutes(app: Express, deps: UnifiedRoutesDeps): vo
 
       const complaintEn = buildFraudComplaintEn(safeFacts, STATE_BY_CODE[validState].nameEn);
       const script1930En = buildFraud1930ScriptEn(safeFacts)
-        .replace(/It happened on ([^.]+ ago|just now)\./i, 'It happened $1.');
+        .replace(/It happened on ([^.]+ ago|just now)\./i, 'It happened $1.')
+        .replace(/\.\.$/, '.');
 
       let complaintLocal = complaintEn;
       let script1930Local = script1930En;

@@ -42,6 +42,11 @@ assert.deepEqual(extract('10 நிமிஷம் இல்ல, 2 மணி ந
 assert.deepEqual(extract('21500', 'amount', { time: '10 minutes ago' }), ['₹21,500', '10 minutes ago']);
 assert.deepEqual(extract('5 minutes ago', 'time', { amount: '₹21,500' }), ['₹21,500', '5 minutes ago']);
 assert.deepEqual(extract('எனக்கு தெரியவில்லை'), [null, null]);
+assert.deepEqual(extract('I lost money. I do not know the amount or when.'), [null, null]);
+assert.deepEqual(extract('I do not know how much I lost 10 minutes ago'), [null, '10 minutes ago']);
+assert.deepEqual(extract('A teen sent me one message about money.'), [null, null]);
+assert.deepEqual(extract('Three calls about money, I lost 25000'), ['₹25,000', null]);
+assert.deepEqual(extract('I lost money in two payments'), [null, null]);
 console.log('Tamil safety and source-only fraud checks passed');
 
 // Compare the source speaker with a simulated English translation.
