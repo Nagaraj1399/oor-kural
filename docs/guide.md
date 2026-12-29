@@ -95,9 +95,13 @@ All Sarvam AI calls run strictly from the Express server using `process.env.SARV
 
 ---
 
+## Confirming the loss and time
+
+The fraud checklist checks amounts and times against the original masked transcript. An English translation alone cannot supply a missing value. When the amount or time is unclear, the field may be left blank. Use **Speak again** beside a value or type the correction. Listen to the summary and select **Yes, that is right** before creating the draft. Changing either value clears the approval and any previous draft. A relative time is kept as spoken, so check it again before using a saved copy.
+
 ## Limits & Honest Boundaries
 
-- **Check the words before using a draft.** A correct category does not guarantee a correct translation. One Tamil test of a safety concern reversed the meaning in English. Check the original account, place, time and amount. Do not use the draft if these differ.
+- **Check the words before using a draft.** A correct category does not guarantee a correct translation. The app checks common Tamil safety negations against the English translation. Other wording and transcription errors can still change the meaning. Check the original account, place, time and amount. Do not use the draft if these differ.
 - **Shared phones.** If you are offline, use the dedicated fraud screen for financial details. Recordings made through the general home microphone can stay in the local offline queue. Confirmed unsafe reports store text on the server even though individual accounts are hidden from the public view.
 
 - **Not an emergency service and never contacts authorities**: Oor Kural never dials `112`, `181`, or `1930` automatically and never submits complaints to the government, police, or `cybercrime.gov.in`. Visitors must place helpline calls themselves and print, copy, or file their complaint directly.
@@ -107,6 +111,3 @@ All Sarvam AI calls run strictly from the Express server using `process.env.SARV
 - **Voice playback covers 11 of 23 languages**: Sarvam Bulbul speaks `bn-IN`, `en-IN`, `gu-IN`, `hi-IN`, `kn-IN`, `ml-IN`, `mr-IN`, `od-IN`, `pa-IN`, `ta-IN`, and `te-IN`. For the other 12 languages, TTS is never called with an unsupported code; native text is shown in large letters with Hindi and English audio options.
 - **No AI reads photos**: Path 1 photos are resized and stripped of EXIF/location metadata in the browser and attached only as printable enclosures. Path 2 has no photos.
 - **Local storage boundaries**: Path 1 streets, Path 2 unsafe places, and UI translation caches are stored on server disk (`data/`); Path 3 writes nothing to server disk or browser storage. Owner-secret removal relies on `localStorage` on the browser that added the voice or photo.
-
-
-

@@ -28,7 +28,7 @@ import {
   type LanguageCode,
   type StateCode,
 } from '../../shared/constants.ts';
-import type { UIStrings } from '../../shared/uiStrings.ts';
+import { UI_STRINGS_TA, type UIStrings } from '../../shared/uiStrings.ts';
 import {
   blobToBase64,
   extractFraudFacts,
@@ -68,6 +68,18 @@ export function FraudFlow({
     () => carriedVoice?.languageCode ?? uiLang
   );
   const [facts, setFacts] = useState<FraudFacts>({ ...EMPTY_FRAUD_FACTS });
+  const [confirmed, setConfirmed] = useState(false);
+  const [correcting, setCorrecting] = useState<'amount' | 'time' | null>(null);
+  const revision = useRef(0);
+  const invalidateDraft = () => {
+    ++revision.current;
+    stopAllAppSpeech();
+    setComplaintResult(null);
+    setGeneratingComplaint(false);
+    setExtractBusy(false);
+    setCopiedComplaint(false);
+    setCopiedScript(false);
+  };
   const [spokenHistory, setSpokenHistory] = useState<string[]>([]);
   const [spokenNotes, setSpokenNotes] = useState<
     Array<{ languageCode: LanguageCode; transcript: string; english: string }>
@@ -123,10 +135,10 @@ export function FraudFlow({
     [facts, skippedFields]
   );
 
-  const activeFollowupField: FraudFactKey | null =
+  const activeFollowupField: FraudFactKey | null = correcting ?? (
     hasSpokenOnce && questionsAskedCount < MAX_FOLLOWUP_QUESTIONS && missingFields.length > 0
       ? missingFields[0]
-      : null;
+      : null);
 
   const fieldLabel = (key: FraudFactKey): string => {
     return strings[`fraudField_${key}` as keyof UIStrings];
@@ -143,6 +155,8 @@ export function FraudFlow({
     languageCode: LanguageCode | 'unknown';
     targetField?: FraudFactKey;
   }) => {
+    invalidateDraft();
+    const ticket = revision.current;
     setExtractBusy(true);
     setErrorMsg(null);
     try {
@@ -155,13 +169,17 @@ export function FraudFlow({
         spokenHistory,
         targetField: params.targetField,
       });
+      if (ticket !== revision.current) return;
+      setConfirmed(false);
+      setCorrecting(null);
       setFacts(res.facts);
+      setSelectedLang(res.languageCode);
       setActiveSpokenLang(res.languageCode);
       if (!petitionLangExplicit && !stateCode) {
         setPetitionLanguageCode(res.languageCode);
       }
       setHasSpokenOnce(true);
-      setSpokenHistory((prev) => [...prev, res.transcriptMasked, res.englishMasked].filter(Boolean));
+      setSpokenHistory((prev) => [...prev, res.transcriptMasked].filter(Boolean));
       if (res.transcriptMasked) {
         setSpokenNotes((prev) => [
           ...prev,
@@ -178,13 +196,13 @@ export function FraudFlow({
         setDangerToLife(true);
         setDangerDismissed(false);
       }
-      if (params.targetField) {
+      if (params.targetField && !correcting) {
         setQuestionsAskedCount((c) => c + 1);
       }
     } catch (err) {
-      setErrorMsg(getErrorText(err, uiLang, strings));
+      if (ticket === revision.current) setErrorMsg(getErrorText(err, uiLang, strings));
     } finally {
-      setExtractBusy(false);
+      if (ticket === revision.current) setExtractBusy(false);
     }
   };
 
@@ -193,11 +211,19 @@ export function FraudFlow({
     langCode: LanguageCode | 'unknown',
     targetField?: FraudFactKey
   ) => {
+    const ticket = revision.current;
     const audioBase64 = await blobToBase64(wavBlob);
+    if (ticket !== revision.current) return;
     await runExtraction({ audioBase64, languageCode: langCode, targetField });
   };
 
   const handleEditFact = (key: FraudFactKey, rawValue: string) => {
+    invalidateDraft();
+    if (key === 'amount' || key === 'time') {
+      setConfirmed(false);
+      setCorrecting(null);
+    }
+    setDroppedNumberFields(prev => prev.filter(k => k !== key));
     const { masked, didMask } = maskSensitiveFinancialSecrets(rawValue);
     if (didMask) setSensitiveMasked(true);
     setFacts((prev) => ({
@@ -207,13 +233,15 @@ export function FraudFlow({
   };
 
   const handleSkipFollowup = () => {
+    if (correcting) { setCorrecting(null); return; }
     if (!activeFollowupField) return;
     setSkippedFields((prev) => new Set(prev).add(activeFollowupField));
     setQuestionsAskedCount((c) => c + 1);
   };
 
   const handleGenerateComplaint = async () => {
-    if (!stateCode) return;
+    if (!stateCode || extractBusy || generatingComplaint || (needsReview && !confirmed)) return;
+    const ticket = ++revision.current;
     setGeneratingComplaint(true);
     setErrorMsg(null);
     try {
@@ -222,19 +250,22 @@ export function FraudFlow({
         stateCode,
         petitionLanguageCode,
       });
+      if (ticket !== revision.current) return;
       setComplaintResult(res.complaint);
       setFacts(res.facts);
       if (res.sensitiveMasked) setSensitiveMasked(true);
       ensureFontForLanguage(res.complaint.languageCode);
     } catch (err) {
-      setErrorMsg(getErrorText(err, uiLang, strings));
+      if (ticket === revision.current) setErrorMsg(getErrorText(err, uiLang, strings));
     } finally {
-      setGeneratingComplaint(false);
+      if (ticket === revision.current) setGeneratingComplaint(false);
     }
   };
 
   const handleClearTab = () => {
-    stopAllAppSpeech();
+    invalidateDraft();
+    setConfirmed(false);
+    setCorrecting(null);
     setSelectedLang('unknown');
     setActiveSpokenLang(uiLang);
     setFacts({ ...EMPTY_FRAUD_FACTS });
@@ -255,6 +286,19 @@ export function FraudFlow({
   };
 
   const hasAnyFact = FRAUD_FACT_KEYS.some((k) => Boolean(facts[k] && facts[k]!.trim()));
+  const needsReview = hasAnyFact;
+  const reviewFields = ['amount', 'time'] as const;
+  const reviewLanguage = activeSpokenLang === 'ta-IN' ? activeSpokenLang : uiLang;
+  const readLabels = reviewLanguage === 'ta-IN' ? UI_STRINGS_TA : strings;
+  const reviewValue = (k: 'amount' | 'time', lang = uiLang) => {
+    let value = facts[k]?.trim() || (lang === 'ta-IN' ? UI_STRINGS_TA : strings).fraudNotSaidYet;
+    if (lang === 'ta-IN') {
+      value = value.replace(/^(\d+) minutes? ago$/i, '$1 நிமிடங்களுக்கு முன்பு')
+        .replace(/^(\d+) hours? ago$/i, '$1 மணி நேரத்திற்கு முன்பு');
+    }
+    return value;
+  };
+  const reviewText = reviewFields.map(k => readLabels[`fraudField_${k}`] + '. ' + reviewValue(k, reviewLanguage)).join('. ');
 
   const activeScriptText = complaintResult
     ? showEnglishComplaint
@@ -412,10 +456,10 @@ export function FraudFlow({
           />
         ) : (
           activeFollowupField && (
-            <div className="bg-[#FFFEFA] border-2 border-[#1D3A36] rounded-[18px] p-5 sm:p-6 space-y-4">
+            <div id="fraud-followup" className="bg-[#FFFEFA] border-2 border-[#1D3A36] rounded-[18px] p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm font-bold uppercase tracking-wide text-[#49635B]">
-                  {formatTemplate(strings.fraudFollowupHeading, {
+                  {correcting ? fieldLabel(correcting) : formatTemplate(strings.fraudFollowupHeading, {
                     current: questionsAskedCount + 1,
                     max: MAX_FOLLOWUP_QUESTIONS,
                   })}
@@ -505,7 +549,7 @@ export function FraudFlow({
                     >
                       {entry.transcript}
                     </p>
-                    {entry.languageCode !== 'en-IN' && entry.english && (
+                    {entry.languageCode !== 'en-IN' && entry.english && entry.english !== entry.transcript && (
                       <p className="text-sm text-[#49635B] font-script-en">{entry.english}</p>
                     )}
                   </div>
@@ -563,6 +607,38 @@ export function FraudFlow({
           })}
         </div>
 
+        {needsReview && (
+          <div className="rounded-2xl border-2 border-[#1D3A36] bg-[#FFFEFA] p-4 space-y-3">
+            <ListenButton sourceId="fraud-review" text={reviewText} languageCode={reviewLanguage}
+              sourceLanguageCode={reviewLanguage} strings={strings} variant="marigold" ephemeral />
+            {reviewFields.map(k => (
+              <div key={k} className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 break-words">
+                  <p className="text-sm text-[#49635B]">{fieldLabel(k)}</p>
+                  <strong className="text-lg" dir="auto">{reviewValue(k)}</strong>
+                </div>
+                {hasSpokenOnce && (
+                  <button type="button" disabled={extractBusy || generatingComplaint}
+                    aria-label={strings.speakAgain + ' — ' + fieldLabel(k)}
+                    className="min-h-[48px] px-3 rounded-xl border border-[#49635B] font-semibold"
+                    onClick={() => {
+                      invalidateDraft();
+                      setConfirmed(false);
+                      setCorrecting(k);
+                      requestAnimationFrame(() => document.getElementById('fraud-followup')?.scrollIntoView({ block: 'center' }));
+                    }}>{strings.speakAgain}</button>
+                )}
+              </div>
+            ))}
+            <label className="flex items-center gap-3 min-h-[52px] bg-[#EEF1EC] rounded-xl px-3 py-2 cursor-pointer font-bold">
+              <input type="checkbox" className="w-6 h-6 shrink-0 accent-[#1D3A36]"
+                disabled={extractBusy || !!correcting} checked={confirmed}
+                onChange={e => { invalidateDraft(); setConfirmed(e.target.checked); }} />
+              {strings.yesRight}
+            </label>
+          </div>
+        )}
+
         {/* State/UT (never auto-selected) and editable 23-language selector for complaint generation */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-[#E3E8E2]">
           <div className="space-y-1">
@@ -574,6 +650,7 @@ export function FraudFlow({
               value={stateCode}
               onChange={(e) => {
                 const val = e.target.value as StateCode | '';
+                invalidateDraft();
                 setStateCode(val);
                 if (val && !petitionLangExplicit) {
                   setPetitionLanguageCode(STATE_BY_CODE[val].suggestedPetitionLang);
@@ -598,6 +675,7 @@ export function FraudFlow({
               id="fraud-lang"
               value={petitionLanguageCode}
               onChange={(e) => {
+                invalidateDraft();
                 setPetitionLanguageCode(e.target.value as LanguageCode);
                 setPetitionLangExplicit(true);
               }}
@@ -614,7 +692,7 @@ export function FraudFlow({
 
         <button
           type="button"
-          disabled={!hasAnyFact || !stateCode || generatingComplaint}
+          disabled={!hasAnyFact || !confirmed || !stateCode || extractBusy || generatingComplaint || !!correcting}
           onClick={() => void handleGenerateComplaint()}
           className="w-full min-h-[60px] px-6 py-3.5 rounded-xl bg-[#F2B632] text-[#1D3A36] font-bold text-lg hover:bg-[#e5a824] transition-colors cursor-pointer disabled:opacity-50"
         >

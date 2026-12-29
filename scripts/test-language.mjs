@@ -4,9 +4,45 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server.ts';
+import { guardTamilSafety, reconcileFraud } from '../server/unifiedRoutes.ts';
+import { EMPTY_FRAUD_FACTS } from '../shared/constants.ts';
 import { guardTeluguSafetyTranslation } from '../server/sarvam.ts';
 import { configureStoreDirForTest } from '../server/store.ts';
 import { SAMPLE_STREET_RECORD as sample } from '../shared/sampleStreet.ts';
+
+const negative = 'மக்கள் என்னைப் பின்தொடர்வதால் நான் பாதுகாப்பாக உணரவில்லை.';
+assert.equal(guardTamilSafety(negative, 'I feel safest when people follow me. Please install streetlights.'),
+  'I do not feel safe when people follow me. Please install streetlights.');
+assert.equal(guardTamilSafety('நான் பாதுகாப்பாக உணர்கிறேன்.', 'I feel safe.'), 'I feel safe.');
+assert.equal(guardTamilSafety(negative, 'I feel unsafe.'), 'I feel unsafe.');
+assert.equal(guardTamilSafety('பாதுகாப்பா உணரல', 'I feel very safe.'), 'I do not feel safe.');
+assert.doesNotMatch(guardTamilSafety(negative, 'This place is safe.'), /\bis safe\b/);
+
+function extract(source, target = null, prior = {}) {
+  // Intentionally inject conflicting values as if supplied by a mistranslation.
+  const checked = { facts: { ...EMPTY_FRAUD_FACTS, amount: '10,000', time: '24 hours ago' }, rejectedFields: [] };
+  reconcileFraud(source, target, { ...EMPTY_FRAUD_FACTS, ...prior }, checked);
+  return [checked.facts.amount, checked.facts.time];
+}
+for (const text of [
+  '10 நிமிடங்களுக்கு முன்பு ₹15,000 இழந்தேன்.',
+  'பத்து நிமிஷத்துக்கு முன்னாடி பதினைந்தாயிரம் ரூபாய் போச்சு.',
+  '௧௦ நிமிடங்களுக்கு முன்பு ₹௧௫,௦௦௦',
+  '10 నిమిషాల క్రితం పదిహేను వేల రూపాయలు',
+  'दस मिनट पहले पंद्रह हज़ार रुपये',
+  '10 minutes ago I lost fifteen thousand rupees',
+]) assert.deepEqual(extract(text), ['₹15,000', '10 minutes ago'], text);
+assert.deepEqual(extract('10 நிமிஷத்துக்கு முன்னாடி எவ்வளவு தெரியவில்லை.'), [null, '10 minutes ago']);
+assert.deepEqual(extract('UTR 9876543210, 10 minutes ago'), [null, '10 minutes ago']);
+assert.deepEqual(extract('₹15,000 இல்ல, ₹50,000'), [null, null]);
+assert.deepEqual(extract('₹1,50,000 5:30 PM'), ['₹1,50,000', '5:30 PM']);
+assert.deepEqual(extract('fraud on 10 Dec'), [null, null]);
+assert.deepEqual(extract('மாலை 4 மணிக்கு ₹12,000 இழந்தேன்'), ['₹12,000','4 PM']);
+assert.deepEqual(extract('10 நிமிஷம் இல்ல, 2 மணி நேரம் முன்னாடி'), [null, '2 hours ago']);
+assert.deepEqual(extract('21500', 'amount', { time: '10 minutes ago' }), ['₹21,500', '10 minutes ago']);
+assert.deepEqual(extract('5 minutes ago', 'time', { amount: '₹21,500' }), ['₹21,500', '5 minutes ago']);
+assert.deepEqual(extract('எனக்கு தெரியவில்லை'), [null, null]);
+console.log('Tamil safety and source-only fraud checks passed');
 
 // Compare the source speaker with a simulated English translation.
 const te='బస్ స్టాప్ దగ్గర రోజు సాయంత్రం కొందరు అబ్బాయిలు వెంట పడుతున్నారు.';

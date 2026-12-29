@@ -6,7 +6,9 @@ import {
   buildUnsafePlaceFallbackEn,
   computeUnsafePlaceStats,
   EMPTY_FRAUD_FACTS,
-  extractSingleVerifiedCurrencyAmount,
+  extractEvidenceBackedAmounts,
+  allSpokenNumbersVerified,
+  normalizeIndianDigits,
   extractSpokenRelativeTime,
   FRAUD_FACT_KEYS,
   isTtsSupported,
@@ -51,6 +53,110 @@ import {
   toPublicUnsafePlaceView,
   verifyOwnerSecret,
 } from './store.ts';
+
+// Correct only an explicit first-person negation. "safe" inside "unsafe" is not a match.
+export function guardTamilSafety(source: string, translation: string): string {
+  const tamil = source.normalize('NFC');
+  if (!/(?:பாதுகாப்பா(?:க|கவும்|ய்|னதாக)?\s*(?:நான்\s*)?(?:உணர\s*(?:வில்லை|ல|லை|முடியவில்லை)|உணர்வதில்லை|இல்லை|இல்ல|இல்லே)|பாதுகாப்பில்லை|பாதுகாப்பு\s*இல்லை)/u.test(tamil)) return translation;
+  if (/\b(?:unsafe|insecure|unprotected|not\s+(?:feel\s+)?(?:safe|secure)|don['’]t feel safe|no longer feel safe)\b/i.test(translation)) return translation;
+  const positive = /\b(I|we)\s+(?:feel|felt|am|are)\s+(?:(?:very|so|most|the|really|quite|completely|perfectly)\s+)*(?:safe(?:st|r)?|secure)\b/i;
+  const repaired = translation.replace(positive, (_, who: string) =>
+    who.toLowerCase() === 'we' ? 'We do not feel safe' : 'I do not feel safe');
+  if (repaired !== translation) return repaired;
+  // An unrecognised construction must not assert safety. Preserve the original for review.
+  return 'The speaker reports feeling unsafe. Please check the original wording. ' + source;
+}
+
+// Source-only numeric evidence. Never pool currency, clock or duration evidence with
+// model translations, other turns, phone numbers or user-entered transaction IDs.
+const localNumbers: Record<string, string> = {
+  'ஒன்று':'1', 'இரண்டு':'2', 'ரெண்டு':'2', 'மூன்று':'3', 'நான்கு':'4', 'ஐந்து':'5',
+  'ஆறு':'6', 'ஏழு':'7', 'எட்டு':'8', 'ஒன்பது':'9', 'பத்து':'10', 'பதினைந்து':'15',
+  'இருபது':'20', 'முப்பது':'30', 'ஐம்பது':'50', 'பதினைந்தாயிரம்':'15000',
+  'ஐந்தாயிரம்':'5000', 'பத்தாயிரம்':'10000', 'ஐம்பதாயிரம்':'50000',
+  'పది':'10', 'పదిహేను':'15', 'ఐదు':'5', 'పదివేల':'10000', 'పదిహేనువేల':'15000',
+  'दस':'10', 'पंद्रह':'15', 'पन्द्रह':'15', 'दशनिमेषानि':'10 minutes'
+};
+const sourceNumbers = (s: string) => normalizeIndianDigits(s.normalize('NFC'))
+  .replace(/ஒரு\s*(?=மணி நேர|நிமி|ஆயிரம்)/gu, '1 ')
+  .replace(/அரை\s*மணி\s*நேர[^\s.,]*/gu, '30 minutes')
+  .replace(/[\p{L}\p{M}]+/gu, word => Object.hasOwn(localNumbers, word) ? localNumbers[word] : word)
+  .replace(/(\d+)\s*(?:ஆயிரம்|వేలు?|వేల)(?![\p{L}\p{M}])/gu, '$1 thousand')
+  .replace(/ரூபா(?:ய்|யை)?|రూపాయలు|ரூ\.|रपेय|रुपिया/gu, ' rupees ')
+  .replace(/(\d+)\s*(?:मिनिटां?|मिनिट|मिंट)/gu, '$1 minutes ')
+  .replace(/(\d+)\s*(?:நிமி[டஷ]\p{M}*[\p{L}\p{M}]*|నిమిష[\p{L}\p{M}]*|मिनटों?|मिनट|মিনিট|മിനിറ്റ്[\p{L}\p{M}]*|ನಿಮಿಷ[\p{L}\p{M}]*|મિનિટ|ਮਿੰਟ|ମିନିଟ୍?)/gu, '$1 minutes ')
+  .replace(/(\d+)\s*(?:மணி\s*நேர[\p{L}\p{M}]*|గంట[\p{L}\p{M}]*|घंटे?|घंटा|घंटों)/gu, '$1 hours ')
+  .replace(/(minutes|hours)\s*(?:முன்னாடி|முன்பு|முன்|క్రితం|ముందు|पहले|पूर्वी|पूर्वं|आधी|अघि|पहिने|पैहले|अॻु|আগে|আগতে|ಹಿಂದೆ|മുമ്പ്|മുൻപാണ്|પહેલાં|ਪਹਿਲਾਂ|ପୂର୍ବରୁ|ପୂର୍ବେ)/gu, '$1 ago')
+  .replace(/\b(?:an?|one) (hour|minute) ago\b/gi, '1 $1 ago')
+  .replace(/(காலை|மாலை|இரவு|மதியம்)?\s*(\d{1,2})\s*மணிக்கு/gu,
+    (_, period, hour) => ' ' + hour + (period ? (period === 'காலை' ? ' AM' : ' PM') : " o'clock"))
+  .replace(/\s+/g, ' ').trim();
+
+function sourceTime(text: string): string | null {
+  const spans = [...text.matchAll(/\b(?:about |around |nearly )?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|forty-five|half an?)\s+(?:minutes?|mins?|hours?|hrs?)\s+ago\b|\bjust now\b|\b(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[ap]\.?m\.?)?|\b(?:1[0-2]|0?[1-9])\s*[ap]\.?m\b/gi)];
+  if (spans.length > 1) return null;
+  return spans[0]?.[0].trim() || text.match(/\b\d{1,2} o'clock\b/i)?.[0] || extractSpokenRelativeTime([text]);
+}
+
+function amountEvidence(text: string, direct: boolean): Set<string> {
+  // Remove durations, dates and clocks before looking for money, even beside a ₹ sign.
+  const withoutTimes = text
+    .replace(/\b\d{1,2}[:/-]\d{1,2}(?:[:/-]\d{2,4})?\b(?:\s*[ap]\.?m\b)?/gi, ' ')
+    .replace(/\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/gi, ' ')
+    .replace(/\b\d{1,2} o'clock\b/gi, ' ')
+    .replace(/\d+\s*(?:நொடி|மணி|நாள்|நிமி|நாட்|నిమిష|గంట|दिन|minutes?|mins?|hours?|hrs?|seconds?|days?|[ap]\.?m\b)[\p{L}\p{M}]*/giu, ' ');
+  if (direct && /^\d[\d,]*(?:\.\d{1,2})?\.?$/.test(text) && text.replace(/\D/g,'').length < 10) {
+    return extractEvidenceBackedAmounts(['₹' + text]);
+  }
+  if (/\b(?:amount unknown|don['’]t know how much|not sure how much)\b|எவ்வளவு\s*(?:என்று\s*)?தெரிய/iu.test(text)) return new Set();
+  if (/\d\s*(?:லட்ச|லட்சம்|கோடி|లక్ష|కోటి|लाखों)/u.test(withoutTimes)) return new Set();
+  const amounts = extractEvidenceBackedAmounts([withoutTimes]);
+  // Some languages use a currency suffix not recognised by the shared parser.
+  for (const m of withoutTimes.matchAll(/(?<![\d.,])(\d[\d,]*(?:\.\d{1,2})?)\s*(?:રૂપીયા|રૂપિયા|ਰੁਪਏ|টাকা|ଟଙ୍କା|روپے|രൂപ|ರೂಪಾಯಿ|रुपये|rupees?)(?![\p{L}\p{M}])/giu)) {
+    const n = Number(m[1].replaceAll(',', ''));
+    if (n > 0 && n < 1e9 && !/(?:utr|phone|account|reference|txn)\s*$/i.test(withoutTimes.slice(0,m.index))) amounts.add(String(n));
+  }
+  return amounts;
+}
+
+export function reconcileFraud(source: string, target: FraudFactKey | null, previous: FraudFacts,
+  verified: ReturnType<typeof sanitizeFraudFacts>) {
+  const text = sourceNumbers(source);
+  const amounts = amountEvidence(text, target === 'amount');
+  const time = sourceTime(text);
+  for (const field of ['amount', 'time'] as const) {
+    const candidate = verified.facts[field];
+    let next: string | null = null;
+    if (target && target !== field && previous[field]) {
+      next = previous[field];
+    } else if (field === 'time') {
+      next = time;
+    } else if (amounts.size === 1) {
+      const value = Array.from(amounts)[0];
+      const same = candidate && /^(?:(?:rs\.?|inr|₹)\s*)?[\d,.]+(?:\s*rupees?)?$/i.test(candidate)
+        && Number(candidate.replace(/[^\d.]/g,'').replace(/^\./,'')) === Number(value);
+      next = same ? candidate : '₹' + Number(value).toLocaleString('en-IN');
+    }
+    if (!next && target !== field && previous[field] && !target && !candidate) next = previous[field];
+    if (!next && (candidate || (field === 'amount' && amounts.size > 1))) {
+      if (!verified.rejectedFields.includes(field)) verified.rejectedFields.push(field);
+    }
+    if (next) verified.rejectedFields = verified.rejectedFields.filter(k => k !== field);
+    verified.facts[field] = next;
+  }
+}
+
+function checkedEnglish(source: string, en: string): string {
+  const corrected = guardTamilSafety(source, en);
+  if (corrected !== en || en === source) return corrected;
+  const original = sourceNumbers(source);
+  const translatedTime = sourceTime(en);
+  const actualTime = sourceTime(original);
+  if (translatedTime && actualTime && /hour|hrs?|minute|mins?/i.test(actualTime) &&
+    /hour|hrs?/i.test(translatedTime) !== /hour|hrs?/i.test(actualTime)) return source;
+  if ((translatedTime || /₹|\b(?:INR|Rs|rupees?)\b/i.test(en)) && !allSpokenNumbersVerified(en, [original])) return source;
+  return en;
+}
 
 interface BilingualError {
   ta: string;
@@ -327,6 +433,7 @@ export function registerUnifiedRoutes(app: Express, deps: UnifiedRoutesDeps): vo
         if (enMask.didMask) sensitiveMasked = true;
       }
 
+      englishText = checkedEnglish(transcript, englishText);
       const prismState =
         detectedLang !== 'en-IN' && transcript && transcript !== englishText
           ? `Original speaker text (${detectedLang}): ${transcript}\nEnglish translation: ${englishText}`
@@ -418,6 +525,7 @@ export function registerUnifiedRoutes(app: Express, deps: UnifiedRoutesDeps): vo
             : stripPhoneNumbers(await sarvamTranslateFaithfulToEnglish(transcript, detectedLang));
       }
 
+      englishText = guardTamilSafety(transcript, englishText);
       const unsafePrismState =
         detectedLang !== 'en-IN' && transcript && transcript !== englishText
           ? `Original speaker text (${detectedLang}): ${transcript}\nEnglish translation: ${englishText}`
@@ -539,7 +647,7 @@ export function registerUnifiedRoutes(app: Express, deps: UnifiedRoutesDeps): vo
       const townName = sanitizeShortText(body.townName, 80);
       const voiceLang = sanitizeShortText(body.languageCode, 16);
       const transcript = stripPhoneNumbers(sanitizeShortText(body.transcript, 1200));
-      const englishText = stripPhoneNumbers(sanitizeShortText(body.englishText, 1200));
+      const englishText = guardTamilSafety(transcript, stripPhoneNumbers(sanitizeShortText(body.englishText, 1200)));
 
       if (!isValidStateCode(stateCode) || !placeName || !townName) {
         sendError(res, 400, {
@@ -629,7 +737,7 @@ export function registerUnifiedRoutes(app: Express, deps: UnifiedRoutesDeps): vo
       const body = req.body as Record<string, unknown>;
       const voiceLang = sanitizeShortText(body.languageCode, 16);
       const transcript = stripPhoneNumbers(sanitizeShortText(body.transcript, 1200));
-      const englishText = stripPhoneNumbers(sanitizeShortText(body.englishText, 1200));
+      const englishText = guardTamilSafety(transcript, stripPhoneNumbers(sanitizeShortText(body.englishText, 1200)));
 
       if (!isValidLanguageCode(voiceLang) || !transcript || !englishText) {
         sendError(res, 400, {
@@ -852,6 +960,7 @@ export function registerUnifiedRoutes(app: Express, deps: UnifiedRoutesDeps): vo
         if (enMask.didMask) sensitiveMasked = true;
       }
 
+      englishMasked = checkedEnglish(transcriptMasked, englishMasked);
       // Collect prior facts & spoken history (strictly from request payload — never saved on server)
       const existingRaw =
         body.existingFacts && typeof body.existingFacts === 'object'
@@ -961,27 +1070,13 @@ export function registerUnifiedRoutes(app: Express, deps: UnifiedRoutesDeps): vo
 
       // CRITICAL: Code verifies EVERY number in the facts actually appeared in spoken/typed inputs
       const allSourceTexts = [
-        transcriptMasked,
-        englishMasked,
+        sourceNumbers(transcriptMasked),
         ...priorHistory,
         ...existingFactsText,
       ];
 
-      // Evidence-backed deterministic safeguard if 105B omitted an explicit relative time or single unambiguous currency amount
-      if (!mergedCandidate.time) {
-        const spokenRelTime = extractSpokenRelativeTime([englishMasked, transcriptMasked]);
-        if (spokenRelTime) {
-          mergedCandidate.time = spokenRelTime;
-        }
-      }
-      if (!mergedCandidate.amount) {
-        const singleAmount = extractSingleVerifiedCurrencyAmount([transcriptMasked, englishMasked]);
-        if (singleAmount) {
-          mergedCandidate.amount = singleAmount;
-        }
-      }
-
       const verified = sanitizeFraudFacts(mergedCandidate, allSourceTexts);
+      reconcileFraud(transcriptMasked, targetField, cleanExisting, verified);
       if (verified.didMask) sensitiveMasked = true;
 
       // Return strictly stateless response — nothing stored anywhere on server
@@ -1034,7 +1129,8 @@ export function registerUnifiedRoutes(app: Express, deps: UnifiedRoutesDeps): vo
       }
 
       const complaintEn = buildFraudComplaintEn(safeFacts, STATE_BY_CODE[validState].nameEn);
-      const script1930En = buildFraud1930ScriptEn(safeFacts);
+      const script1930En = buildFraud1930ScriptEn(safeFacts)
+        .replace(/It happened on ([^.]+ ago|just now)\./i, 'It happened $1.');
 
       let complaintLocal = complaintEn;
       let script1930Local = script1930En;

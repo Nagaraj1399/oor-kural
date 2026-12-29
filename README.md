@@ -21,7 +21,7 @@ A family can describe a water shortage in Tamil, a neighbour can add details in 
 | --- | --- | --- |
 | **My street** | Join neighbours describing the same issue, attach photos and check whether it was fixed. | A printable petition, approval count and follow-up reminder. |
 | **An unsafe place** | Describe a public place without names or photos. Individual accounts stay out of the public view. | A joint draft after three confirmations. The 112 and 181 call buttons are always available on this path. |
-| **I lost money to fraud** | Start with the 1930 call button. Organise the facts you know and answer missing details by voice. | An editable checklist, a call script and a complaint draft. |
+| **I lost money to fraud** | Start with the 1930 call button. Organise the facts you know and answer missing details by voice. | An editable checklist, amount and time readback, a call script and a complaint draft. |
 
 > **You decide what to submit.** The app does not send reports to the government or police. Review the place, time, amount and meaning before relying on any draft. For testing, use fictional details.
 
@@ -52,7 +52,7 @@ Open [localhost:3000](http://localhost:3000). For live features, copy `.env.exam
 
 | Command | Checks |
 | --- | --- |
-| `npm test` | 15 mocked journeys, including privacy thresholds, numeric checks, approval changes and service failures. Also checks 13 Telugu translation cases and three Hindi petition addresses. No API credits required. |
+| `npm test` | 15 mocked journeys, including privacy thresholds, numeric checks, approval changes and service failures. Also checks Tamil safety negation, source-only amount and time extraction, 13 Telugu translation cases and three Hindi petition addresses. No API credits required. |
 | `npm run lint` | TypeScript validation. |
 | `npm run build` | Production client and offline assets. |
 
@@ -64,5 +64,3 @@ Open [localhost:3000](http://localhost:3000). For live features, copy `.env.exam
 - Automatic translations can change meaning, including negation. [Read the testing notes and limitations](docs/guide.md#limits--honest-boundaries) before using a draft.
 
 [Technical guide](docs/guide.md) · [Server routes](server/unifiedRoutes.ts) · [Sarvam integration](server/sarvam.ts) · [Journey tests](scripts/test-journey.ts)
-
-
