@@ -1,0 +1,10 @@
+node_modules/
+dist/
+data/
+.env*
+!.env.example
+*.wav
+*.flac
+*.log
+*.jsonl
+.DS_Store
